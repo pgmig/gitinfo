@@ -1,15 +1,21 @@
 module github.com/pgmig/gitinfo
 
-go 1.15
+go 1.26.0
 
 require (
-	github.com/go-logr/logr v0.4.0
-	github.com/go-logr/zapr v0.4.0
-	github.com/jessevdk/go-flags v1.4.0
-	github.com/mattn/go-colorable v0.1.8
-	github.com/pkg/errors v0.9.1
-	github.com/stretchr/testify v1.4.0
-	github.com/wojas/genericr v0.2.0
-	go.uber.org/zap v1.16.0
-	gopkg.in/check.v1 v1.0.0-20190902080502-41f04d3bba15 // indirect
+	github.com/LeKovr/go-kit/config v0.6.4
+	github.com/LeKovr/go-kit/slogger v0.17.1
+	github.com/stretchr/testify v1.12.1
+)
+
+require (
+	github.com/cespare/xxhash/v2 v2.3.0 // indirect
+	github.com/jessevdk/go-flags v1.6.1 // indirect
+	github.com/lmittmann/tint v1.0.3 // indirect
+	github.com/mattn/go-isatty v0.0.20 // indirect
+	github.com/remychantenay/slog-otel v1.3.5 // indirect
+	go.opentelemetry.io/otel v1.47.0 // indirect
+	go.opentelemetry.io/otel/trace v1.47.0 // indirect
+	go.yaml.in/yaml/v3 v3.0.5 // indirect
+	golang.org/x/sys v0.48.0 // indirect
 )

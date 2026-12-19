@@ -1,13 +1,11 @@
-//+build !test
-
-// This file holds code which does not covered by tests
-
 package main
 
 import (
 	"os"
+
+	"github.com/LeKovr/go-kit/config"
 )
 
 func main() {
-	Run(os.Exit)
+	config.Close(run(os.Args[1:], os.Stdout), os.Exit)
 }

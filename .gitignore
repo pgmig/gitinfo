@@ -10,3 +10,5 @@
 
 # Generated sample file
 gitinfo.json
+
+!testdata/**/gitinfo.json

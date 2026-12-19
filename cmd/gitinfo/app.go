@@ -1,52 +1,82 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+
+	"github.com/LeKovr/go-kit/config"
+	"github.com/LeKovr/go-kit/slogger"
 
 	"github.com/pgmig/gitinfo"
 )
 
-// Config holds all config vars
-type Config struct {
-	Flags
-	Args struct {
-		Path []string `description:"path to repository dir(s)"`
-	} `positional-args:"yes" required:"yes"`
-	GitInfo gitinfo.Config `group:"GitInfo Options" namespace:"gi"`
+type options struct {
+	config.EnableShowVersion
+	config.EnableConfigDefGen
+	config.EnableConfigDump
+
+	Logger  slogger.Config `group:"Logging Options"`
+	GitInfo gitinfo.Config `group:"Package Options"`
+	All     bool           `long:"all" description:"Process immediate non-hidden package directories under root"`
+	Stdout  bool           `long:"stdout" description:"Print one JSON object per package without writing files"`
+	Args    struct {
+		Packages []string `description:"Package paths relative to root"`
+	} `positional-args:"yes"`
 }
 
-var (
-	// Actual version value will be set at build time
-	version = "0.0-dev"
+// Set at build time with -ldflags.
+var version = "0.0-dev"
 
-	// ErrPathEmpty returned after showing requested help
-	ErrPathEmpty = errors.New("required path value is empty")
-)
+func run(args []string, out io.Writer) error {
+	config.SetApplicationVersion("gitinfo", version)
+	var cfg options
+	if err := config.Open(&cfg, args...); err != nil {
+		return err
+	}
+	if err := slogger.Setup(cfg.Logger, nil); err != nil {
+		return err
+	}
+	packages := cfg.Args.Packages
+	if cfg.All {
+		if len(packages) != 0 {
+			return errors.New("cannot combine --all with explicit packages")
+		}
+		entries, err := os.ReadDir(cfg.GitInfo.Root)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
+				packages = append(packages, entry.Name())
+			}
+		}
+		if len(packages) == 0 {
+			return fmt.Errorf("no package directories under %s", cfg.GitInfo.Root)
+		}
+	}
+	if len(packages) == 0 {
+		return errors.New("specify packages or --all")
+	}
 
-// Run app and exit via given exitFunc
-func Run(exitFunc func(code int)) {
-	cfg, err := SetupConfig()
-	log := SetupLog(err != nil || cfg.Debug)
-	defer func() { Shutdown(exitFunc, err, log) }()
-	log.V(1).Info("gitinfo. Fetch git repo info.", "v", version)
-	if err != nil || cfg.Version {
-		return
-	}
-	if len(cfg.Args.Path) == 0 {
-		err = ErrPathEmpty
-		return
-	}
-	gi := gitinfo.New(log, cfg.GitInfo)
-	for _, path := range cfg.Args.Path {
-		err = gi.Write(path, nil)
-		if err == nil {
-			continue
+	enc := json.NewEncoder(out)
+	for _, pkg := range packages {
+		slog.Debug("Processing package", "package", pkg)
+		if cfg.Stdout {
+			info, _, err := cfg.GitInfo.Preview(pkg)
+			if err != nil {
+				return err
+			}
+			if err := enc.Encode(info); err != nil {
+				return err
+			}
+		} else if err := cfg.GitInfo.Generate(pkg); err != nil {
+			return err
 		}
-		if err == gitinfo.ErrPathMustBeDir {
-			// Silently skip plain files
-			err = nil
-			continue
-		}
-		return
 	}
+	return nil
 }

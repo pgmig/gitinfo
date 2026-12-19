@@ -1,261 +1,141 @@
-// Package gitinfo used for generate and read gitinfo.json file
-// which contains git repository data like this:
-//  {
-//    "version": "v0.33-1-g4f4575a",
-//    "repository": "https://github.com/pgmig-sql/pgmig.git",
-//    "modified": "2019-12-24T02:44:51+03:00"
-//  }
-// This file is intended to be included in embedded FS
+// Package gitinfo identifies a package of files by its relative path and
+// version. Generated metadata can travel with the package in an embedded FS.
 package gitinfo
 
 import (
+	"cmp"
 	"encoding/json"
-	"io"
-	"io/ioutil"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
 	"os"
-	"os/exec"
+	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
-
-	"github.com/go-logr/logr"
-	"github.com/pkg/errors"
 )
 
-// Config holds all config vars
-type Config struct {
-	Debug  bool   `long:"debug" description:"Show debug data"`
-	File   string `long:"file" default:"gitinfo.json" description:"GitInfo json filename"`
-	GitBin string `long:"gitbin" default:"git" description:"Git binary name"`
-	// Root may be hardcoded if app uses embedded FS, so do not showed in help
-	Root string
-}
-
-// GitInfo holds git repository metadata
-type GitInfo struct {
+// Info describes a package. Package and Version are required.
+type Info struct {
+	Package    string    `json:"package"`
 	Version    string    `json:"version"`
-	Repository string    `json:"repository"`
-	Modified   time.Time `json:"modified"`
+	Repository string    `json:"repository,omitempty"`
+	Revision   string    `json:"revision,omitempty"`
+	Modified   time.Time `json:"modified,omitzero"`
 }
 
-// Service holds service data
-type Service struct {
-	Config Config
-	Log    logr.Logger
-	GI     *GitInfo
-	useGit bool
+// Config locates packages on disk. Its zero value uses the working directory,
+// gitinfo.json and the git executable on PATH.
+type Config struct {
+	Root   string `long:"root" default:"." description:"Directory containing packages"`
+	File   string `long:"file" default:"gitinfo.json" description:"Metadata filename within each package"`
+	GitBin string `long:"gitbin" default:"git" description:"Git executable"`
 }
 
-var (
-	// ErrPathMustNotBeEmpty raised if given path is empty
-	ErrPathMustNotBeEmpty = errors.New("Path must not be empty")
-	// ErrPathMustBeDir raised if given path is not directory
-	ErrPathMustBeDir = errors.New("Path must be a directory")
-)
-
-// New returns service object with config
-func New(log logr.Logger, cfg Config) *Service {
-	var useGit bool
-	if _, err := exec.LookPath(cfg.GitBin); err != nil {
-		log.Error(err, "No git binary found")
-	} else {
-		useGit = true
-	}
-	return &Service{Config: cfg, Log: log, useGit: useGit}
-}
-
-// Make prepares GitInfo data
-func (srv Service) Make(path string, gi *GitInfo) error {
-	if srv.Config.Root != "" {
-		path = filepath.Join(srv.Config.Root, path)
-	}
-	if path == "" {
-		return ErrPathMustNotBeEmpty
-	}
-	isDir, err := fileIsDirOrDirLink(path)
-	if err != nil {
-		return errors.Wrap(err, "Path is not available")
-	}
-	if !isDir {
-		return ErrPathMustBeDir
-	}
-	useGit := false
-	if gi == nil {
-		gi = &GitInfo{}
-	}
-	log := srv.Log.WithValues("path", path)
-	// check for git bin available
-	if srv.useGit {
-		// check for dir is a repo
-		if err = srv.Repository(path, &gi.Repository); err == nil {
-			useGit = true
-		}
-	}
-	now := time.Now() // MAYBE: last change of dir content?
-	if !useGit {
-		log.Info("git is not available")
-		abs, err := filepath.Abs(path)
-		if err != nil {
-			return errors.Wrap(err, "Resolve relative path")
-		}
-		gi.Repository = "file://" + abs
-		gi.Version = "v0.0.0-" + now.Format("20060102150405")
-		gi.Modified = now
-		return nil
-	}
-
-	if err = srv.Version(path, &gi.Version); err != nil {
-		// Repo has no tags, generate own
-		log.Info("repo tag not found")
-		gi.Version = "v0.0.0-" + now.Format("20060102150405")
-	}
-	if err = srv.Modified(path, &gi.Modified); err != nil {
-		log.Info("set Modified = now")
-		gi.Modified = now
+func validatePackage(pkg string) error {
+	if !fs.ValidPath(pkg) || pkg == "." || strings.Contains(pkg, `\`) || !filepath.IsLocal(pkg) {
+		return fmt.Errorf("invalid package path %q", pkg)
 	}
 	return nil
 }
 
-// Write saves GitInfo data to file, prepare it if none given
-func (srv Service) Write(path string, gi *GitInfo) error {
-	srv.Log.V(1).Info("Write gitinfo", "file", path)
-	if gi == nil {
-		srv.Log.V(1).Info("Fetching git metadata")
-		gi = &GitInfo{}
-		err := srv.Make(path, gi)
-		if err != nil {
-			return err
-		}
+func (c Config) filename(pkg string) (string, error) {
+	if err := validatePackage(pkg); err != nil {
+		return "", err
 	}
-	fn := filepath.Join(path, srv.Config.File)
-	f, err := os.Create(fn)
-	if err != nil {
-		return errors.Wrap(err, "Create gitinfo file")
+	file := cmp.Or(c.File, "gitinfo.json")
+	if !filepath.IsLocal(file) || file == "." || strings.ContainsAny(file, `/\`) {
+		return "", fmt.Errorf("invalid metadata filename %q", file)
 	}
-	defer f.Close()
-	out, err := json.MarshalIndent(gi, "", "  ")
-	if err != nil {
-		return errors.Wrap(err, "Create gitinfo json")
-	}
-	_, err = f.WriteString(string(out) + "\n") //ioutil.WriteFile(p, out, os.FileMode(mode))
-	if err != nil {
-		return errors.Wrap(err, "Write gitinfo file")
-	}
-	return nil
+	return path.Join(pkg, file), nil
 }
 
-// Version fills rv with package version from git
-func (srv Service) Version(path string, rv *string) error {
-	if srv.Config.Root != "" {
-		path = filepath.Join(srv.Config.Root, path)
-	}
-	out, err := exec.Command(srv.Config.GitBin, "-C", path, "describe", "--tags", "--always").Output()
+// Read reads and validates pkg's metadata. Paths are relative to fsys,
+// independent of Root. Use fs.Sub to select a directory inside an embed.FS.
+func (c Config) Read(fsys fs.FS, pkg string) (Info, error) {
+	name, err := c.filename(pkg)
 	if err != nil {
-		return errors.Wrap(err, "Git describe")
+		return Info{}, err
 	}
-	*rv = strings.TrimSuffix(string(out), "\n")
-	return nil
+	data, err := fs.ReadFile(fsys, name)
+	if err != nil {
+		return Info{}, fmt.Errorf("read %s: %w", name, err)
+	}
+	var info Info
+	if err := json.Unmarshal(data, &info); err != nil {
+		return Info{}, fmt.Errorf("parse %s: %w", name, err)
+	}
+	if info.Package != pkg {
+		return Info{}, fmt.Errorf("%s: expected package %q, got %q", name, pkg, info.Package)
+	}
+	if strings.TrimSpace(info.Version) == "" {
+		return Info{}, fmt.Errorf("%s: missing version", name)
+	}
+	info.Repository = repositoryURL(info.Repository)
+	return info, nil
 }
 
-// Repository fills rv with package repo from git
-func (srv Service) Repository(path string, rv *string) error {
-	if srv.Config.Root != "" {
-		path = filepath.Join(srv.Config.Root, path)
+// ReadOrMake uses Git under Root only when the file is missing from fsys.
+// It never writes a file.
+func (c Config) ReadOrMake(fsys fs.FS, pkg string) (Info, error) {
+	info, err := c.Read(fsys, pkg)
+	if errors.Is(err, fs.ErrNotExist) {
+		return c.Make(pkg)
 	}
-	out, err := exec.Command(srv.Config.GitBin, "-C", path, "config", "--get", "remote.origin.url").Output()
-	if err != nil {
-		return errors.Wrap(err, "Git repo")
-	}
-	*rv = strings.TrimSuffix(string(out), "\n")
-	return nil
+	return info, err
 }
 
-// Modified fills rv with package last commit timestamp
-func (srv Service) Modified(path string, rv *time.Time) error {
-	if srv.Config.Root != "" {
-		path = filepath.Join(srv.Config.Root, path)
-	}
-	out, err := exec.Command(srv.Config.GitBin, "-C", path, "show", "-s", "--format=format:%ct", "HEAD").Output()
-	if err != nil {
-		return errors.Wrap(err, "Git show")
-	}
-	return MkTime(out, rv)
-}
-
-// File is an interface for FileSystem.Open func
-type File interface {
-	io.Closer
-	io.Reader
-}
-
-// FileSystem holds all of used filesystem access methods
-type FileSystem interface {
-	Open(name string) (File, error)
-}
-
-// Read reads GitInfo data from file
-func (srv Service) Read(fs FileSystem, path string) (*GitInfo, error) {
-	fn := filepath.Join(path, srv.Config.File)
-	file, err := fs.Open(fn)
-	if err != nil {
-		return nil, errors.Wrap(err, "Open gitinfo file")
-	}
-	defer file.Close()
-	js, err := ioutil.ReadAll(file)
-	if err != nil {
-		return nil, errors.Wrap(err, "Read gitinfo file")
-	}
-	gi := GitInfo{}
-	err = json.Unmarshal(js, &gi)
-	if err != nil {
-		return nil, errors.Wrap(err, "Parse gitinfo file")
-	}
-	return &gi, nil
-}
-
-// ReadOrMake reads GitInfo data from file or makes it from git on the fly
-func (srv Service) ReadOrMake(fs FileSystem, path string) (*GitInfo, error) {
-	gi, err := srv.Read(fs, path)
-	if err != nil {
-		gi = &GitInfo{}
-		err = srv.Make(path, gi)
-	}
-	return gi, err
-}
-
-// fileIsDirOrDirLink returns true if path is a dir or symlink to dir
-func fileIsDirOrDirLink(path string) (bool, error) {
-	file, err := os.Stat(path)
-	if err != nil {
-		return false, err
-	}
-	if file.IsDir() {
-		return true, nil
-	}
-	if file.Mode()&os.ModeSymlink == 0 {
-		return false, nil
-	}
-	// check symlink
-	var linkSrc string
-	linkDst := filepath.Join(path, file.Name())
-	linkSrc, err = filepath.EvalSymlinks(linkDst)
+// Preview returns the metadata Generate would use. fromGit is false when
+// Git cannot supply HEAD and a valid file on disk is used instead.
+func (c Config) Preview(pkg string) (info Info, fromGit bool, err error) {
+	info, err = c.Make(pkg)
 	if err == nil {
-		var fi os.FileInfo
-		fi, err = os.Lstat(linkSrc)
-		if err == nil {
-			return fi.IsDir(), nil
-		}
+		return info, true, nil
 	}
-	return false, err
+	if !errors.Is(err, errNoHead) {
+		return Info{}, false, err
+	}
+	saved, readErr := c.Read(os.DirFS(cmp.Or(c.Root, ".")), pkg)
+	if readErr != nil {
+		return Info{}, false, errors.Join(err, readErr)
+	}
+	slog.Info("Using existing package metadata", "package", pkg, "reason", err)
+	return saved, false, nil
 }
 
-// MkTime converts to time.Time result of `git show -s --format=format:%ct HEAD`
-func MkTime(in []byte, rv *time.Time) error {
-	tm, err := strconv.ParseInt(string(in), 10, 64)
+// Generate refreshes pkg's file from Git. If HEAD is unavailable, an existing
+// valid file is kept byte for byte.
+func (c Config) Generate(pkg string) error {
+	info, fromGit, err := c.Preview(pkg)
+	if err != nil || !fromGit {
+		return err
+	}
+	name, err := c.filename(pkg)
 	if err != nil {
 		return err
 	}
-	*rv = time.Unix(tm, 0)
-	return nil
+	data, err := json.MarshalIndent(info, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", name, err)
+	}
+	return writeFile(filepath.Join(c.Root, filepath.FromSlash(name)), append(data, '\n'))
+}
+
+// Write in the destination directory so a failed write leaves the old file intact.
+func writeFile(name string, data []byte) (err error) {
+	f, err := os.CreateTemp(filepath.Dir(name), ".gitinfo-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.Remove(f.Name()))
+		}
+	}()
+	_, writeErr := f.Write(data)
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), name)
 }

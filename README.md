@@ -1,87 +1,124 @@
 # gitinfo
 
-> Get git repo metagata (lib) and generate gitinfo.json via go generate (cmd)
+[![Go Reference](https://pkg.go.dev/badge/github.com/pgmig/gitinfo.svg)](https://pkg.go.dev/github.com/pgmig/gitinfo)
 
-[![GoDoc][gd1]][gd2]
- [![codecov][cc1]][cc2]
- [![Build Status][bs1]][bs2]
- [![GoCard][gc1]][gc2]
- [![GitHub Release][gr1]][gr2]
- [![GitHub license][gl1]][gl2]
+Identify a package of files by its path and version. For example, generate
+metadata for each SQL package before embedding it in a migration tool. The
+tool can then report the package version even on a host without Git.
 
-[bs1]: https://cloud.drone.io/api/badges/pgmig/gitinfo/status.svg
-[bs2]: https://cloud.drone.io/pgmig/gitinfo
-[cc1]: https://codecov.io/gh/pgmig/gitinfo/branch/master/graph/badge.svg
-[cc2]: https://codecov.io/gh/pgmig/gitinfo
-[gd1]: https://godoc.org/github.com/pgmig/gitinfo?status.svg
-[gd2]: https://godoc.org/github.com/pgmig/gitinfo
-[gc1]: https://goreportcard.com/badge/github.com/pgmig/gitinfo
-[gc2]: https://goreportcard.com/report/github.com/pgmig/gitinfo
-[gr1]: https://img.shields.io/github/release/pgmig/gitinfo.svg
-[gr2]: https://github.com/pgmig/gitinfo/releases
-[gl1]: https://img.shields.io/github/license/pgmig/gitinfo.svg
-[gl2]: https://github.com/pgmig/gitinfo/blob/master/LICENSE
+## Build and run
 
-This package uses external `git` binary for creating a file with git metagata like
+Use Go 1.26 or newer. From this checkout, install the CLI on your PATH or
+build it locally with `make build`.
+
+```sh
+go install ./cmd/gitinfo
+gitinfo --root=sql pkg1 pkg2
+gitinfo --root=sql --all --stdout
+```
+
+The first invocation writes `sql/pkg1/gitinfo.json` and `sql/pkg2/gitinfo.json`.
+The second previews one JSON object per line without writing any files.
+
+- Give package paths relative to `--root` (default `.`), using forward slashes.
+  For example, `group/pkg1` stays `group/pkg1` in the JSON. The physical root
+  never becomes part of the package name.
+- Use `--all` instead of explicit paths to select the immediate non-hidden
+  directories under the root in lexical order. Files and symlinks are skipped.
+- Use `--file` to change the metadata filename and `--gitbin` to select Git.
+  See [CLI options](config.md) for all flags.
+
+## Sources and metadata
+
+Git discovers the nearest repository from each package directory. It may be
+a submodule, a standalone checkout or a repository above the package root.
+Packages in one repository share the version of HEAD, including when the
+latest commit changed files outside those packages.
 
 ```json
 {
-  "version": "v0.12.0-1-g99a5776",
-  "repository": "git@github.com:pgmig/gitinfo.git",
-  "modified": "2021-02-08T23:00:47+03:00"
+  "package": "pkg1",
+  "version": "v1.2.3",
+  "repository": "https://example.org/team/sql.git",
+  "revision": "4f4575a123456789abcdef0123456789abcdef01",
+  "modified": "2026-12-15T12:30:00Z"
 }
 ```
 
-This file (named `gitinfo.json by default) used later for
+The version follows `git describe --tags --always`, falling back to the
+abbreviated commit ID. Generation uses Git's `%(describe:tags=true)` log
+format. The revision is the full commit ID and the timestamp is the commit
+time in UTC. Local changes are outside this metadata.
 
-* embedding with filesystems
-* showing project metagata
+The origin is optional. Local clone paths are omitted. HTTP(S) credentials,
+URL queries and fragments are removed. SSH addresses such as
+`git@example.org:team/sql.git` are supported.
 
-## Install
+A package distributed without Git can supply its own `gitinfo.json`.
 
-```sh
-go get github.com/pgmig/gitinfo/...
+```json
+{"package":"pkg1","version":"v1.2.3"}
 ```
 
-## Usage
+The package must match the requested relative path and the version must
+contain a non-whitespace character. Generation prefers Git. When Git is
+missing or HEAD is unavailable, the CLI reports that it kept a valid
+existing file and leaves its bytes unchanged. Without either source it
+exits with an error. A package under a parent repository inherits its HEAD,
+so generating there will replace a manually supplied file.
 
-### Create gitinfo.json
+## Embed packages
 
-Run go:generate just before embedding:
+Place the following file beside the `sql` directory. Run `go generate ./...`
+before building. The directive uses `--all` because Go passes wildcards to
+generators literally.
 
 ```go
-// Generate gitinfo.json
-//go:generate gitinfo ../../html
+package packages
 
-// Generate resource.go by [parcello](github.com/phogolabs/parcello)
-//go:generate parcello -q -r -d ../../html
+import (
+    "embed"
+    "io/fs"
+
+    "github.com/pgmig/gitinfo"
+)
+
+//go:generate gitinfo --root=sql --all
+
+//go:embed sql
+var resources embed.FS
+
+func Info(pkg string) (gitinfo.Info, error) {
+    packages, err := fs.Sub(resources, "sql")
+    if err != nil {
+        return gitinfo.Info{}, err
+    }
+    return gitinfo.Config{}.Read(packages, pkg)
+}
 ```
 
-### Read gitinfo.json
+## Go API
 
-Read metadata from .gitinfo.json if it exists, fetch from git otherwise
+The library uses only the Go standard library. Its zero-value configuration
+uses the current directory, `gitinfo.json` and `git` on PATH.
 
 ```go
-var gi gitinfo.GitInfo
-err = gitinfo.New(log, cfg).Make("cmd/", &gi)
+cfg := gitinfo.Config{Root: "sql"}
+info, err := cfg.ReadOrMake(os.DirFS(cfg.Root), "pkg1")
 ```
 
-### Generate gitinfo.json for single dir
+| Method | Source | Writes |
+| --- | --- | --- |
+| `Read(fsys, pkg)` | Validated JSON in the supplied `fs.FS` | No |
+| `Make(pkg)` | Git at `Root/pkg` | No |
+| `ReadOrMake(fsys, pkg)` | JSON first, Git only if the file is missing | No |
+| `Preview(pkg)` | Git first, existing disk JSON if HEAD is unavailable. Also reports whether Git supplied the data | No |
+| `Generate(pkg)` | Same as `Preview` | Replaces the file only for a successful Git lookup |
 
-```go
-//go:generate gitinfo dir
-```
-
-### Generate gitinfo.json files for dir/*/ dirs
-
-Used when dir contains git submodules
-
-```go
-//go:generate gitinfo dir/*
-```
+The supplied filesystem already starts at the package root. Reading never
+prepends `Root`. A malformed or mismatched file causes `ReadOrMake` to fail.
+Use `Read` for embedded packages to avoid any disk fallback.
 
 ## License
 
-The MIT License (MIT), see [LICENSE](LICENSE).
-
-Copyright (c) 2019-2021 Aleksey Kovrizhkin <lekovr+pgmig@gmail.com>
+[MIT](LICENSE)

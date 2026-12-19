@@ -1,57 +1,19 @@
-package main_test
+package main
 
 import (
-	"errors"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
+	"github.com/LeKovr/go-kit/config"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
-
-	cmd "github.com/pgmig/gitinfo/cmd/gitinfo"
 )
 
-func TestSetupConfig(t *testing.T) {
-	cfg, err := cmd.SetupConfig("./")
-	require.NoError(t, err)
-	require.NotNil(t, cfg)
-}
-
-func TestSetupLog(t *testing.T) {
-	tests := []struct {
-		name     string
-		debug    bool
-		wantRows []string
-	}{
-		{"Debug", true, []string{"debug", "info", "error"}},
-		{"NoDebug", false, []string{"info", "error"}},
-	}
-	for _, tt := range tests {
-		logRows := []string{}
-		hook := func(e zapcore.Entry) error {
-			logRows = append(logRows, e.Message)
-			return nil
-		}
-		l := cmd.SetupLog(tt.debug, zap.Hooks(hook))
-		l.V(1).Info("debug")
-		l.Info("info")
-		l.Error(nil, "error")
-		assert.Equal(t, tt.wantRows, logRows)
-	}
-}
-
-func TestShutdown(t *testing.T) {
-	err := errors.New("unknown")
-	logRows := []string{}
-	hook := func(e zapcore.Entry) error {
-		logRows = append(logRows, e.Message)
-		return nil
-	}
-	l := cmd.SetupLog(false, zap.Hooks(hook))
-	var c int
-
-	cmd.Shutdown(func(code int) { c = code }, err, l)
-	assert.Equal(t, 1, c)
-	assert.Equal(t, []string{"Run error"}, logRows)
+func TestConfigOpen(t *testing.T) {
+	setupCLI(t)
+	var cfg options
+	require.NoError(t, config.Open(&cfg, "--debug", "pkg"))
+	require.True(t, cfg.Logger.Debug)
+	require.Equal(t, []string{"pkg"}, cfg.Args.Packages)
+	require.Equal(t, ".", cfg.GitInfo.Root)
+	require.Equal(t, "gitinfo.json", cfg.GitInfo.File)
+	require.Equal(t, "git", cfg.GitInfo.GitBin)
 }

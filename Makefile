@@ -1,22 +1,21 @@
 ## gitinfo Makefile:
-## Get git repo metagata (lib) and generate gitinfo.json via go generate (cmd)
+## Generate package metadata for disk and embedded filesystems
 #:
 
 SHELL          = /bin/sh
-CFG            = .env
-PRG           ?= $(shell basename $$PWD)
-REPO          ?= cmd/
+PRG           ?= gitinfo
+ROOT          ?= .
+PACKAGES      ?= cmd/gitinfo
 
 # -----------------------------------------------------------------------------
 # Build config
 
 GO            ?= go
-SOURCES       ?= cmd/*/*.go *.go
 VERSION       ?= $(shell git describe --tags --always)
 GODOC_REPO    ?= github.com/pgmig/$(PRG)
 # -----------------------------------------------------------------------------
 
-.PHONY: all gen doc build-standalone coverage cov-html build test lint fmt vet 
+.PHONY: all help gen fmt vet lint test cov-html run vrun build-all build clean godoc
 
 # default: show target list
 all: help
@@ -25,7 +24,7 @@ all: help
 ## Compile operations
 #:
 
-## Generate mocks
+## Run Go generators
 gen:
 	$(GO) generate ./...
 
@@ -43,33 +42,34 @@ lint:
 	golangci-lint run ./...
 
 ## Run tests and fill coverage.out
-test: clean coverage.out
-
-# internal target
-coverage.out: $(SOURCES)
-	$(GO) test -race -coverprofile=$@ -covermode=atomic -tags test ./...
+test:
+	$(GO) test -race -count=1 -coverprofile=coverage.out -covermode=atomic ./...
 
 ## Open coverage report in browser
 cov-html: test
 	$(GO) tool cover -html=coverage.out
 
-## Run from sources
+## Preview package metadata
 run:
-	$(GO) run -ldflags "-X main.version=$(VERSION)" ./cmd/$(PRG)/ $(REPO)
+	$(GO) run -ldflags "-X main.version=$(VERSION)" ./cmd/$(PRG)/ --stdout --root="$(ROOT)" $(PACKAGES)
 
 vrun:
-	$(GO) run -ldflags "-X main.version=$(VERSION)" ./cmd/$(PRG)/ --debug $(REPO)
+	$(GO) run -ldflags "-X main.version=$(VERSION)" ./cmd/$(PRG)/ --debug --stdout --root="$(ROOT)" $(PACKAGES)
 
 ## Build app with checks
 build-all: vet lint test build
 
 ## Build app
-build: $(SOURCES)
-	go build -ldflags "-X main.version=$(VERSION)" ./cmd/$(PRG)
+build:
+	$(GO) build -ldflags "-s -w -X main.version=$(VERSION)" ./cmd/$(PRG)
+
+## Generate CLI options report
+config.md: build
+	@./$(PRG) --config_gen=md > $@
 
 ## Clean coverage report
 clean:
-	rm -f coverage.*
+	rm -f coverage.out
 
 # ------------------------------------------------------------------------------
 ## Other
