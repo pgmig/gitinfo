@@ -1,6 +1,7 @@
 package gitinfo_test
 
 import (
+	"context"
 	"fmt"
 	"log"
 
@@ -9,7 +10,7 @@ import (
 
 func ExampleConfig_Make() {
 	cfg := gitinfo.Config{Root: "sql"}
-	info, err := cfg.Make("pkg1")
+	info, err := cfg.Make(context.Background(), "pkg1")
 	if err != nil {
 		log.Fatal(err)
 	}

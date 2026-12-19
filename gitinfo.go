@@ -4,6 +4,7 @@ package gitinfo
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,18 +79,21 @@ func (c Config) Read(fsys fs.FS, pkg string) (Info, error) {
 
 // ReadOrMake uses Git under Root only when the file is missing from fsys.
 // It never writes a file.
-func (c Config) ReadOrMake(fsys fs.FS, pkg string) (Info, error) {
+func (c Config) ReadOrMake(ctx context.Context, fsys fs.FS, pkg string) (Info, error) {
+	if err := ctx.Err(); err != nil {
+		return Info{}, err
+	}
 	info, err := c.Read(fsys, pkg)
 	if errors.Is(err, fs.ErrNotExist) {
-		return c.Make(pkg)
+		return c.Make(ctx, pkg)
 	}
 	return info, err
 }
 
 // Preview returns the metadata Generate would use. fromGit is false when
 // Git cannot supply HEAD and a valid file on disk is used instead.
-func (c Config) Preview(pkg string) (info Info, fromGit bool, err error) {
-	info, err = c.Make(pkg)
+func (c Config) Preview(ctx context.Context, pkg string) (info Info, fromGit bool, err error) {
+	info, err = c.Make(ctx, pkg)
 	if err == nil {
 		return info, true, nil
 	}
@@ -100,14 +104,14 @@ func (c Config) Preview(pkg string) (info Info, fromGit bool, err error) {
 	if readErr != nil {
 		return Info{}, false, errors.Join(err, readErr)
 	}
-	slog.Info("Using existing package metadata", "package", pkg, "reason", err)
+	slog.InfoContext(ctx, "Using existing package metadata", "package", pkg, "reason", err)
 	return saved, false, nil
 }
 
 // Generate refreshes pkg's file from Git. If HEAD is unavailable, an existing
 // valid file is kept byte for byte.
-func (c Config) Generate(pkg string) error {
-	info, fromGit, err := c.Preview(pkg)
+func (c Config) Generate(ctx context.Context, pkg string) error {
+	info, fromGit, err := c.Preview(ctx, pkg)
 	if err != nil || !fromGit {
 		return err
 	}

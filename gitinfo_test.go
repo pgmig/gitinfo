@@ -1,6 +1,7 @@
 package gitinfo_test
 
 import (
+	"context"
 	"embed"
 	"io/fs"
 	"os"
@@ -18,7 +19,7 @@ import (
 
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", args...)
+	cmd := exec.CommandContext(t.Context(), "git", args...)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", out)
@@ -51,7 +52,7 @@ func TestParentRepository(t *testing.T) {
 	}
 	git(t, root, "commit", "--allow-empty", "-qm", "first")
 	cfg := gitinfo.Config{Root: "sql"}
-	info, err := cfg.Make("pkg1")
+	info, err := cfg.Make(t.Context(), "pkg1")
 	require.NoError(t, err)
 	require.Equal(t, gitinfo.Info{
 		Package:  "pkg1",
@@ -62,7 +63,7 @@ func TestParentRepository(t *testing.T) {
 
 	git(t, root, "tag", "v1.2.3")
 	git(t, root, "remote", "add", "origin", "https://user:fake@example.org/org/repo.git?token=fake#private")
-	require.NoError(t, cfg.Generate("group/pkg2"))
+	require.NoError(t, cfg.Generate(t.Context(), "group/pkg2"))
 	saved, err := cfg.Read(os.DirFS("sql"), "group/pkg2")
 	require.NoError(t, err)
 	require.Equal(t, "group/pkg2", saved.Package)
@@ -76,10 +77,10 @@ func TestParentRepository(t *testing.T) {
 
 	git(t, root, "commit", "--allow-empty", "-qm", "second")
 	// ReadOrMake prefers the saved version, while Generate refreshes it.
-	old, err := cfg.ReadOrMake(os.DirFS("sql"), "group/pkg2")
+	old, err := cfg.ReadOrMake(t.Context(), os.DirFS("sql"), "group/pkg2")
 	require.NoError(t, err)
 	require.Equal(t, saved, old)
-	require.NoError(t, cfg.Generate("group/pkg2"))
+	require.NoError(t, cfg.Generate(t.Context(), "group/pkg2"))
 	updated, err := cfg.Read(os.DirFS("sql"), "group/pkg2")
 	require.NoError(t, err)
 	require.Equal(t, git(t, root, "describe", "--tags", "--always"), updated.Version)
@@ -87,7 +88,7 @@ func TestParentRepository(t *testing.T) {
 
 	t.Chdir(filepath.Join(root, "sql"))
 	var zero gitinfo.Config
-	missing, err := zero.ReadOrMake(os.DirFS("."), "pkg1")
+	missing, err := zero.ReadOrMake(t.Context(), os.DirFS("."), "pkg1")
 	require.NoError(t, err)
 	require.Equal(t, updated.Revision, missing.Revision)
 	require.NoFileExists(t, "pkg1/gitinfo.json")
@@ -101,13 +102,13 @@ func TestSubmodule(t *testing.T) {
 	git(t, child, "tag", "v2.0")
 	git(t, parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", child, "sql/pkg")
 	cfg := gitinfo.Config{Root: filepath.Join(parent, "sql")}
-	info, err := cfg.Make("pkg")
+	info, err := cfg.Make(t.Context(), "pkg")
 	require.NoError(t, err)
 	require.Equal(t, "v2.0", info.Version)
 	require.Equal(t, git(t, child, "rev-parse", "HEAD"), info.Revision)
 	require.Empty(t, info.Repository, "local clone paths must stay local")
 	git(t, filepath.Join(cfg.Root, "pkg"), "remote", "set-url", "origin", "git@example.org:org/pkg.git")
-	info, err = cfg.Make("pkg")
+	info, err = cfg.Make(t.Context(), "pkg")
 	require.NoError(t, err)
 	require.Equal(t, "git@example.org:org/pkg.git", info.Repository)
 }
@@ -116,8 +117,66 @@ func TestMissingHead(t *testing.T) {
 	root := setupGit(t)
 	require.NoError(t, os.Mkdir(filepath.Join(root, "pkg"), 0755))
 	cfg := gitinfo.Config{Root: root}
-	require.Error(t, cfg.Generate("pkg"))
+	require.Error(t, cfg.Generate(t.Context(), "pkg"))
 	require.NoFileExists(t, filepath.Join(root, "pkg/gitinfo.json"))
+}
+
+func TestGitCancellation(t *testing.T) {
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("requires /bin/sh for the blocking Git wrapper")
+	}
+	root := setupGit(t)
+	git(t, root, "commit", "--allow-empty", "-qm", "initial")
+	dir := filepath.Join(root, "pkg")
+	require.NoError(t, os.Mkdir(dir, 0755))
+	name := filepath.Join(dir, "gitinfo.json")
+	const manual = `{"package":"pkg","version":"manual"}`
+	require.NoError(t, os.WriteFile(name, []byte(manual), 0644))
+
+	// Signal when the requested subcommand starts so cancellation cannot
+	// race with process startup. exec keeps the sleeper in the same process.
+	cfg := gitinfo.Config{Root: root, GitBin: filepath.Join(root, "git-wrapper")}
+	const script = `#!/bin/sh
+if [ "$3" = "$BLOCK_GIT_COMMAND" ]; then
+    : > "$2/$3.started"
+    exec sleep 30
+fi
+exec git "$@"
+`
+	require.NoError(t, os.WriteFile(cfg.GitBin, []byte(script), 0755))
+	for _, command := range []string{"log", "config"} {
+		t.Run(command, func(t *testing.T) {
+			t.Setenv("BLOCK_GIT_COMMAND", command)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- cfg.Generate(ctx, "pkg") }()
+			require.Eventually(t, func() bool {
+				_, err := os.Stat(filepath.Join(dir, command+".started"))
+				return err == nil
+			}, 5*time.Second, 10*time.Millisecond)
+			cancel()
+			select {
+			case err := <-done:
+				require.ErrorIs(t, err, context.Canceled)
+			case <-time.After(5 * time.Second):
+				t.Fatal("Git command did not stop after cancellation")
+			}
+			data, err := os.ReadFile(name)
+			require.NoError(t, err)
+			require.Equal(t, manual, string(data))
+		})
+	}
+}
+
+func TestExpiredContext(t *testing.T) {
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	cfg := gitinfo.Config{}
+	_, err := cfg.ReadOrMake(ctx, fstest.MapFS{}, "pkg")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	_, _, err = cfg.Preview(ctx, "pkg")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
 func TestManualMetadata(t *testing.T) {
@@ -129,22 +188,22 @@ func TestManualMetadata(t *testing.T) {
 	const manual = `{"package":"pkg","version":"local","extra":42}`
 	for _, bin := range []string{"git", filepath.Join(root, "no-such-git")} {
 		cfg.GitBin = bin
-		_, err := cfg.Make("pkg")
+		_, err := cfg.Make(t.Context(), "pkg")
 		require.Error(t, err)
 		require.NoError(t, os.WriteFile(name, []byte(manual), 0644))
-		require.NoError(t, cfg.Generate("pkg"))
+		require.NoError(t, cfg.Generate(t.Context(), "pkg"))
 		data, err := os.ReadFile(name)
 		require.NoError(t, err)
 		require.Equal(t, manual, string(data))
-		info, err := cfg.ReadOrMake(os.DirFS(root), "pkg")
+		info, err := cfg.ReadOrMake(t.Context(), os.DirFS(root), "pkg")
 		require.NoError(t, err)
 		require.Equal(t, gitinfo.Info{Package: "pkg", Version: "local"}, info)
 
 		require.NoError(t, os.WriteFile(name, []byte("{}"), 0644))
-		require.ErrorContains(t, cfg.Generate("pkg"), "expected package")
+		require.ErrorContains(t, cfg.Generate(t.Context(), "pkg"), "expected package")
 		require.NoError(t, os.Remove(name))
-		require.ErrorIs(t, cfg.Generate("pkg"), fs.ErrNotExist)
-		_, err = cfg.ReadOrMake(os.DirFS(root), "pkg")
+		require.ErrorIs(t, cfg.Generate(t.Context(), "pkg"), fs.ErrNotExist)
+		_, err = cfg.ReadOrMake(t.Context(), os.DirFS(root), "pkg")
 		require.Error(t, err)
 		require.NoFileExists(t, name)
 	}
@@ -160,7 +219,7 @@ func TestReadErrors(t *testing.T) {
 		`{"package":"pkg","version":"v1","modified":"bad"}`,
 	} {
 		fsys := fstest.MapFS{"pkg/gitinfo.json": {Data: []byte(data)}}
-		_, err := cfg.ReadOrMake(fsys, "pkg")
+		_, err := cfg.ReadOrMake(t.Context(), fsys, "pkg")
 		require.ErrorContains(t, err, "pkg/gitinfo.json", data)
 		require.NotErrorIs(t, err, fs.ErrNotExist)
 	}
@@ -172,7 +231,7 @@ func (deniedFS) Open(string) (fs.File, error) { return nil, fs.ErrPermission }
 
 func TestReadOrMakePermissionError(t *testing.T) {
 	cfg := gitinfo.Config{Root: t.TempDir()}
-	_, err := cfg.ReadOrMake(deniedFS{}, "pkg")
+	_, err := cfg.ReadOrMake(t.Context(), deniedFS{}, "pkg")
 	require.ErrorIs(t, err, fs.ErrPermission)
 }
 
@@ -196,7 +255,7 @@ func TestInvalidPaths(t *testing.T) {
 	cfg := gitinfo.Config{Root: t.TempDir()}
 	require.NoError(t, os.WriteFile(filepath.Join(cfg.Root, "file"), nil, 0644))
 	for _, pkg := range []string{"", ".", "..", "../pkg", "/pkg", "a//b", `a\b`, "file", "missing"} {
-		require.Error(t, cfg.Generate(pkg), pkg)
+		require.Error(t, cfg.Generate(t.Context(), pkg), pkg)
 	}
 	for _, name := range []string{".", "..", "../file", "/file", `a\b`} {
 		cfg.File = name
@@ -211,7 +270,7 @@ func TestFailedReplacement(t *testing.T) {
 	dir := filepath.Join(root, "pkg")
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "gitinfo.json"), 0755))
 	cfg := gitinfo.Config{Root: root}
-	require.Error(t, cfg.Generate("pkg"))
+	require.Error(t, cfg.Generate(t.Context(), "pkg"))
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
@@ -225,7 +284,7 @@ func TestEmbedded(t *testing.T) {
 	fsys, err := fs.Sub(resources, "testdata/sql")
 	require.NoError(t, err)
 	cfg := gitinfo.Config{Root: "not-on-disk", GitBin: "not-installed"}
-	info, err := cfg.ReadOrMake(fsys, "pkg1")
+	info, err := cfg.ReadOrMake(t.Context(), fsys, "pkg1")
 	require.NoError(t, err)
 	require.Equal(t, gitinfo.Info{Package: "pkg1", Version: "v1.0"}, info)
 }

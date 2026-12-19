@@ -1,39 +1,83 @@
 # gitinfo
 
+> Версии пакетов из Git или встроенного JSON
+
+<p align="center">
+  <span>Русский</span> |
+  <a href="README.en.md#readme">English</a>
+</p>
+
+---
+
 [![Go Reference](https://pkg.go.dev/badge/github.com/pgmig/gitinfo.svg)](https://pkg.go.dev/github.com/pgmig/gitinfo)
 
-Identify a package of files by its path and version. For example, generate
-metadata for each SQL package before embedding it in a migration tool. The
-tool can then report the package version even on a host without Git.
+`gitinfo` определяет пакет файлов по относительному пути и версии.
+Например, перед сборкой утилиты миграции можно сохранить метаданные
+каждого пакета SQL-скриптов и встроить их в бинарный файл вместе со скриптами.
+Тогда при загрузке пакета в БД утилита сможет сообщить его версию даже
+на машине без Git.
 
-## Build and run
+## Сборка и запуск
 
-Use Go 1.26 or newer. From this checkout, install the CLI on your PATH or
-build it locally with `make build`.
+Для сборки нужен Go 1.26 или новее. Установите CLI и убедитесь, что каталог
+установки входит в `PATH`.
 
 ```sh
-go install ./cmd/gitinfo
+go install github.com/pgmig/gitinfo/cmd/gitinfo@v0.13.0
+gitinfo --version
+```
+
+Команда `gitinfo --version` показывает версию самой утилиты. При установке
+по тегу она берётся из метаданных модуля Go. Для локальной сборки выполните
+`make build` и запускайте `./gitinfo`. Значение `make build VERSION=...`
+имеет приоритет над версией модуля.
+
+Чтобы записать метаданные двух пакетов или посмотреть сведения обо всех
+пакетах в каталоге `sql`, выполните
+
+```sh
 gitinfo --root=sql pkg1 pkg2
 gitinfo --root=sql --all --stdout
 ```
 
-The first invocation writes `sql/pkg1/gitinfo.json` and `sql/pkg2/gitinfo.json`.
-The second previews one JSON object per line without writing any files.
+Первый вызов `gitinfo` создаёт или обновляет файлы `sql/pkg1/gitinfo.json`
+и `sql/pkg2/gitinfo.json`. Второй выводит по одному объекту JSON на строку
+для всех пакетов, оставляя файлы без изменений.
 
-- Give package paths relative to `--root` (default `.`), using forward slashes.
-  For example, `group/pkg1` stays `group/pkg1` in the JSON. The physical root
-  never becomes part of the package name.
-- Use `--all` instead of explicit paths to select the immediate non-hidden
-  directories under the root in lexical order. Files and symlinks are skipped.
-- Use `--file` to change the metadata filename and `--gitbin` to select Git.
-  See [CLI options](config.md) for all flags.
+- Указывайте пути пакетов относительно `--root` (по умолчанию `.`).
+  Разделитель каталогов — `/`. Например, для каталога `sql/group/pkg1`
+  при `--root=sql` в JSON попадёт `group/pkg1`.
+- Вместо списка пакетов можно указать `--all`. Утилита обработает в
+  лексикографическом порядке все видимые каталоги первого уровня внутри
+  `--root`. Файлы, символические ссылки и каталоги с именами, начинающимися
+  с точки, она пропустит.
+- Флаг `--file` задаёт имя файла метаданных, а `--gitbin` — имя или путь
+  к исполняемому файлу Git. См. [полный список параметров](config.md).
 
-## Sources and metadata
+## Переход с v0.12.1 на v0.13.0
 
-Git discovers the nearest repository from each package directory. It may be
-a submodule, a standalone checkout or a repository above the package root.
-Packages in one repository share the version of HEAD, including when the
-latest commit changed files outside those packages.
+**Изменились API и формат JSON.** Обновите библиотеку командой
+`go get github.com/pgmig/gitinfo@v0.13.0` и установите CLI той же версии.
+
+1. Передавайте путь до пакетов через `--root`, а имена пакетов указывайте
+   относительно него. Замените `gitinfo sql/pkg1` на `gitinfo --root=sql pkg1`.
+   Вместо `--gi.file` и `--gi.gitbin` используйте `--file` и `--gitbin`.
+2. Пересоздайте JSON в исходном репозитории перед встраиванием и пересоберите
+   бинарный файл. В ручные файлы добавьте поле `package` и проверьте `version`.
+   Без Git и корректного JSON генерация завершается ошибкой. Версия по текущему
+   времени больше не создаётся.
+3. Замените `gitinfo.New(log, cfg)` и методы `Service` вызовами методов
+   `Config`, а `GitInfo` — типом `Info`. Для записи используйте
+   `cfg.Generate(ctx, pkg)`, для чтения — `cfg.Read(fsys, pkg)` со стандартной
+   `fs.FS`. Подробнее см. [API для Go](#api-для-go) и [историю изменений](CHANGELOG.md).
+
+## Источники и формат метаданных
+
+Git ищет ближайший репозиторий, начиная с каталога пакета. Пакет может
+находиться в субмодуле, отдельном репозитории или общем репозитории
+выше `--root`. У всех пакетов одного репозитория версия соответствует
+`HEAD`, даже если последний коммит затронул только файлы за пределами
+этих пакетов.
 
 ```json
 {
@@ -45,33 +89,41 @@ latest commit changed files outside those packages.
 }
 ```
 
-The version follows `git describe --tags --always`, falling back to the
-abbreviated commit ID. Generation uses Git's `%(describe:tags=true)` log
-format. The revision is the full commit ID and the timestamp is the commit
-time in UTC. Local changes are outside this metadata.
+Значение `version` соответствует результату `git describe --tags --always`.
+Если в истории коммита нет подходящего тега, версией служит сокращённый
+хеш коммита. Для получения версии `gitinfo` использует формат
+`%(describe:tags=true)` команды `git log`. Поле `revision` содержит полный
+хеш коммита, а `modified` — время коммита в UTC. Локальные изменения
+в метаданных не отражаются.
 
-The origin is optional. Local clone paths are omitted. HTTP(S) credentials,
-URL queries and fragments are removed. SSH addresses such as
-`git@example.org:team/sql.git` are supported.
+Наличие `origin` необязательно. Локальные пути к репозиториям в JSON
+не попадают. Утилита удаляет из URL параметры запроса и фрагменты,
+а из HTTP(S)-адресов также убирает учётные данные. Поддерживаются
+SSH-адреса вида `git@example.org:team/sql.git`.
 
-A package distributed without Git can supply its own `gitinfo.json`.
+Если пакет распространяется без Git, можно подготовить `gitinfo.json` вручную.
 
 ```json
 {"package":"pkg1","version":"v1.2.3"}
 ```
 
-The package must match the requested relative path and the version must
-contain a non-whitespace character. Generation prefers Git. When Git is
-missing or HEAD is unavailable, the CLI reports that it kept a valid
-existing file and leaves its bytes unchanged. Without either source it
-exits with an error. A package under a parent repository inherits its HEAD,
-so generating there will replace a manually supplied file.
+Поле `package` должно совпадать с относительным путём пакета, а `version`
+должна содержать хотя бы один непробельный символ.
 
-## Embed packages
+При генерации приоритет у Git. Если Git не установлен или получить `HEAD`
+невозможно, утилита проверит имеющийся файл и сообщит, что оставила его
+без изменений. Если при этом файл отсутствует или некорректен, утилита
+завершится с ошибкой.
 
-Place the following file beside the `sql` directory. Run `go generate ./...`
-before building. The directive uses `--all` because Go passes wildcards to
-generators literally.
+**Важно.** Если пакет находится внутри родительского репозитория, при
+генерации `gitinfo` заменит подготовленный вручную файл метаданными
+из `HEAD` этого репозитория.
+
+## Встраивание пакетов в бинарный файл
+
+Поместите следующий Go-файл рядом с каталогом `sql`. Перед сборкой
+выполните `go generate ./...`. В директиве используется `--all`, поскольку
+`go generate` передаёт шаблоны имён файлов генератору без раскрытия.
 
 ```go
 package packages
@@ -97,28 +149,37 @@ func Info(pkg string) (gitinfo.Info, error) {
 }
 ```
 
-## Go API
+## API для Go
 
-The library uses only the Go standard library. Its zero-value configuration
-uses the current directory, `gitinfo.json` and `git` on PATH.
+Пакет `gitinfo` использует только стандартную библиотеку Go.
+С настройками по умолчанию (`gitinfo.Config{}`) корнем служит текущий
+каталог, файл метаданных называется `gitinfo.json`, а исполняемый файл
+`git` утилита ищет в `PATH`.
+
+Методы, которые могут запускать Git, принимают `context.Context` первым
+аргументом. При отмене или истечении срока ожидания во время работы Git
+они возвращают ошибку контекста, даже если рядом есть готовый JSON.
 
 ```go
+ctx := context.Background()
 cfg := gitinfo.Config{Root: "sql"}
-info, err := cfg.ReadOrMake(os.DirFS(cfg.Root), "pkg1")
+info, err := cfg.ReadOrMake(ctx, os.DirFS(cfg.Root), "pkg1")
 ```
 
-| Method | Source | Writes |
+| Метод | Источник метаданных | Запись на диск |
 | --- | --- | --- |
-| `Read(fsys, pkg)` | Validated JSON in the supplied `fs.FS` | No |
-| `Make(pkg)` | Git at `Root/pkg` | No |
-| `ReadOrMake(fsys, pkg)` | JSON first, Git only if the file is missing | No |
-| `Preview(pkg)` | Git first, existing disk JSON if HEAD is unavailable. Also reports whether Git supplied the data | No |
-| `Generate(pkg)` | Same as `Preview` | Replaces the file only for a successful Git lookup |
+| `Read(fsys, pkg)` | Читает и проверяет JSON в переданной `fs.FS` | Нет |
+| `Make(ctx, pkg)` | Запрашивает Git из каталога `Root/pkg` | Нет |
+| `ReadOrMake(ctx, fsys, pkg)` | Читает JSON и обращается к Git только при отсутствии файла | Нет |
+| `Preview(ctx, pkg)` | Сначала запрашивает Git. Если `HEAD` недоступен, читает JSON с диска. Дополнительно сообщает, получены ли данные из Git | Нет |
+| `Generate(ctx, pkg)` | Выбирает источник так же, как `Preview` | Создаёт или заменяет файл только при успешном получении данных из Git |
 
-The supplied filesystem already starts at the package root. Reading never
-prepends `Root`. A malformed or mismatched file causes `ReadOrMake` to fail.
-Use `Read` for embedded packages to avoid any disk fallback.
+В переданной файловой системе пути уже отсчитываются от корня пакетов,
+поэтому при чтении `gitinfo` не добавляет к ним `Root`. Некорректный JSON
+или несовпадение имени пакета приводят к ошибке `ReadOrMake`.
+Для встроенных пакетов используйте `Read`, чтобы исключить обращение
+к диску при отсутствии файла.
 
-## License
+## Лицензия
 
 [MIT](LICENSE)

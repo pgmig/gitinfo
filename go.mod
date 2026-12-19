@@ -3,8 +3,8 @@ module github.com/pgmig/gitinfo
 go 1.26.0
 
 require (
-	github.com/LeKovr/go-kit/config v0.6.4
-	github.com/LeKovr/go-kit/slogger v0.17.1
+	github.com/LeKovr/go-kit/config v0.9.0
+	github.com/LeKovr/go-kit/slogger v0.18.0
 	github.com/stretchr/testify v1.12.1
 )
 

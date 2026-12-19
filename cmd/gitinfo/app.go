@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"runtime/debug"
 	"strings"
 
 	"github.com/LeKovr/go-kit/config"
@@ -29,11 +31,27 @@ type options struct {
 	} `positional-args:"yes"`
 }
 
-// Set at build time with -ldflags.
-var version = "0.0-dev"
+// Set by make build with -ldflags. go install records the module version instead.
+var version string
 
-func run(args []string, out io.Writer) error {
-	config.SetApplicationVersion("gitinfo", version)
+func cliVersion(override string, info *debug.BuildInfo) string {
+	if override != "" {
+		return override
+	}
+	if info != nil && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "0.0-dev"
+}
+
+// Run executes the CLI and passes its exit status to exitFunc.
+func Run(ctx context.Context, exitFunc func(int)) {
+	config.Close(run(ctx, os.Args[1:], os.Stdout), exitFunc)
+}
+
+func run(ctx context.Context, args []string, out io.Writer) (err error) {
+	buildInfo, _ := debug.ReadBuildInfo()
+	config.SetApplicationVersion("gitinfo", cliVersion(version, buildInfo))
 	var cfg options
 	if err := config.Open(&cfg, args...); err != nil {
 		return err
@@ -41,6 +59,10 @@ func run(args []string, out io.Writer) error {
 	if err := slogger.Setup(cfg.Logger, nil); err != nil {
 		return err
 	}
+	defer func() {
+		err = errors.Join(err, slogger.Close())
+	}()
+
 	packages := cfg.Args.Packages
 	if cfg.All {
 		if len(packages) != 0 {
@@ -65,16 +87,16 @@ func run(args []string, out io.Writer) error {
 
 	enc := json.NewEncoder(out)
 	for _, pkg := range packages {
-		slog.Debug("Processing package", "package", pkg)
+		slog.DebugContext(ctx, "Processing package", "package", pkg)
 		if cfg.Stdout {
-			info, _, err := cfg.GitInfo.Preview(pkg)
+			info, _, err := cfg.GitInfo.Preview(ctx, pkg)
 			if err != nil {
 				return err
 			}
 			if err := enc.Encode(info); err != nil {
 				return err
 			}
-		} else if err := cfg.GitInfo.Generate(pkg); err != nil {
+		} else if err := cfg.GitInfo.Generate(ctx, pkg); err != nil {
 			return err
 		}
 	}

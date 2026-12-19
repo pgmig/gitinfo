@@ -1,7 +1,7 @@
-github.com/LeKovr/go-kit/config v0.6.4 h1:TQk9QH5JVJAzPTR0K1yaX8eyUpLlqeA3K/7QFpbxYNs=
-github.com/LeKovr/go-kit/config v0.6.4/go.mod h1:EZ/Z2EdlamKkbogNjvBZXla5iRR7eDEB4jIvssu4Bt0=
-github.com/LeKovr/go-kit/slogger v0.17.1 h1:bOQ6bb+tGcVRkeRs+GYqmlsiIy51XhqDE8lTsPVBMfY=
-github.com/LeKovr/go-kit/slogger v0.17.1/go.mod h1:3MBn4qV/JQoqR1jjM/L/4ZE12Zl/3jELhprUGH9Znu4=
+github.com/LeKovr/go-kit/config v0.9.0 h1:ieKbCJmZ8DyX+VB90EqblRuWl8QL4D0kCKgD28tszcY=
+github.com/LeKovr/go-kit/config v0.9.0/go.mod h1:EZ/Z2EdlamKkbogNjvBZXla5iRR7eDEB4jIvssu4Bt0=
+github.com/LeKovr/go-kit/slogger v0.18.0 h1:A7h68IAqkOi6I+OfhnHQ8ipu19IAVOYafy2QXobQtGk=
+github.com/LeKovr/go-kit/slogger v0.18.0/go.mod h1:3MBn4qV/JQoqR1jjM/L/4ZE12Zl/3jELhprUGH9Znu4=
 github.com/alecthomas/assert/v2 v2.10.0 h1:jjRCHsj6hBJhkmhznrCzoNpbA3zqy0fYiUcYZP/GkPY=
 github.com/alecthomas/assert/v2 v2.10.0/go.mod h1:Bze95FyfUr7x34QZrjL+XP+0qgp/zg8yS+TtBj1WA3k=
 github.com/alecthomas/repr v0.4.0 h1:GhI2A8MACjfegCPVq9f1FLvIBS+DrQ2KQBFZP1iFzXc=

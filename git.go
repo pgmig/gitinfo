@@ -2,6 +2,7 @@ package gitinfo
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -17,7 +18,10 @@ var errNoHead = errors.New("cannot read Git HEAD")
 
 // Make returns metadata for the nearest repository containing Root/pkg.
 // Git discovers parent repositories, worktrees and submodules itself.
-func (c Config) Make(pkg string) (Info, error) {
+func (c Config) Make(ctx context.Context, pkg string) (Info, error) {
+	if err := ctx.Err(); err != nil {
+		return Info{}, err
+	}
 	if err := validatePackage(pkg); err != nil {
 		return Info{}, err
 	}
@@ -30,7 +34,7 @@ func (c Config) Make(pkg string) (Info, error) {
 		return Info{}, fmt.Errorf("%s is not a directory", dir)
 	}
 	git := func(args ...string) (string, error) {
-		out, err := exec.Command(cmp.Or(c.GitBin, "git"), append([]string{"-C", dir}, args...)...).Output()
+		out, err := exec.CommandContext(ctx, cmp.Or(c.GitBin, "git"), append([]string{"-C", dir}, args...)...).Output()
 		return strings.TrimSuffix(string(out), "\n"), err
 	}
 
@@ -38,6 +42,11 @@ func (c Config) Make(pkg string) (Info, error) {
 	// %(describe) is empty and %h supplies the abbreviated revision.
 	const format = "--format=%H%x00%h%x00%ct%x00%(describe:tags=true)"
 	head, err := git("log", "-1", "--no-show-signature", format, "HEAD")
+	// A killed command can return an ExitError. Cancellation must not
+	// trigger the fallback to a saved file.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Info{}, ctxErr
+	}
 	if err != nil {
 		return Info{}, fmt.Errorf("%s: %w: %w", dir, errNoHead, err)
 	}
@@ -50,6 +59,9 @@ func (c Config) Make(pkg string) (Info, error) {
 		return Info{}, fmt.Errorf("%s: Git commit time: %w", dir, err)
 	}
 	origin, err := git("config", "--get", "remote.origin.url")
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Info{}, ctxErr
+	}
 	if err != nil {
 		// git config --get exits with 1 for an unset key.
 		exit, ok := errors.AsType[*exec.ExitError](err)
